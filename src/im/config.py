@@ -57,6 +57,14 @@ class ConnectConfig(ModelConfig):
 
 
 @dataclass(frozen=True)
+class SynthesizeConfig(ModelConfig):
+    """[synthesize]: neighborhood synthesis model, effort, and per-run cap (None: every due neighborhood; 0: off)."""
+    model: str = "thinkingmachines/inkling-2-small"   # won 13/15 blind synthesis trial vs Terra at <half cost
+    effort: str = "medium"
+    max_per_run: int | None = 20
+
+
+@dataclass(frozen=True)
 class LatticeConfig:
     enabled: bool = True
     embedding_model: str = "BAAI/bge-small-en-v1.5"   # local, CPU
@@ -104,6 +112,7 @@ class Config:
     match: ModelConfig = ModelConfig()          # the lattice's matcher
     digest: ModelConfig = ModelConfig()
     connect: ConnectConfig = ConnectConfig()   # the connection judge
+    synthesize: SynthesizeConfig = SynthesizeConfig()   # neighborhood synthesis
     weight: WeightConfig = WeightConfig()
     egress: EgressConfig = EgressConfig()
 
@@ -129,6 +138,7 @@ def load() -> Config:
               file=sys.stderr)
     models = {k: ModelConfig(**data.get(k, {})) for k in ("match", "digest")}
     models["connect"] = ConnectConfig(**data.get("connect", {}))
+    models["synthesize"] = SynthesizeConfig(**data.get("synthesize", {}))
     return Config(segment=SegmentConfig(**data.get("segment", {})),
                   extract=ExtractConfig(**extract), lattice=LatticeConfig(**data.get("lattice", {})),
                   weight=WeightConfig(**data.get("weight", {})), egress=EgressConfig(**egress), **models)

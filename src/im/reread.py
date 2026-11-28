@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable
 
 from im import llm
 
-STAGES = ("extract", "sensitivity", "connect", "merges", "lenses")
+STAGES = ("extract", "sensitivity", "connect", "merges", "lenses", "synthesize")
 
 
 def estimate(conn, egress_ids: Iterable[int], to_model: Callable[[str], str]) -> tuple[float, str]:
