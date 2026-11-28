@@ -541,6 +541,21 @@ def cmd_trial_synthesis(args) -> None:
         _print(synth_trial.draft(conn, client, folder, model, effort, cfg.extract.monthly_cap_usd))
 
 
+def cmd_trial_analogies(args) -> None:
+    """Whole-set cross-topic analogy trial over all live Synthesis cards (writes nothing to im.lenses)."""
+    from pathlib import Path
+
+    from im import analogy_trial, llm
+
+    cfg = config.load()
+    model = args.model or cfg.synthesize.model
+    effort = args.effort or cfg.synthesize.effort
+    client = llm.client_for(model, cfg.egress.zdr)
+    with db.connect(db.pipeline_dsn()) as conn:
+        _print(analogy_trial.run(conn, client, Path(args.folder), model, effort, args.top,
+                                 cfg.extract.monthly_cap_usd))
+
+
 def cmd_audit_eligibility(args) -> None:
     """Capture eligibility: a random sample of live captures, labeled by two models under a frozen rubric; the items
     they split on, and some they agree on, marked by me blind; then their agreement and the ineligible rate."""
@@ -1093,6 +1108,13 @@ def main(argv=None) -> None:
     ts.add_argument("--model", help="draft: candidate model, e.g. openai/gpt-6.1-terra or thinkingmachines/inkling-2-small")
     ts.add_argument("--effort", help="draft: reasoning effort (default: [extract] effort)")
     ts.set_defaults(func=cmd_trial_synthesis)
+    ta = sub.add_parser("trial-analogies", help="find top cross-topic structural analogies across all live Synthesis "
+                        "cards as candidate lenses (writes nothing to im.lenses)")
+    ta.add_argument("folder", help="where analogies-<model>.json and .md go (keep it in /saved/)")
+    ta.add_argument("--model", help="candidate model, e.g. openai/gpt-6.1-terra or thinkingmachines/inkling-2-small")
+    ta.add_argument("--effort", help="reasoning effort (default: [synthesize] effort)")
+    ta.add_argument("--top", type=int, default=8, help="max analogies to return (default: 8)")
+    ta.set_defaults(func=cmd_trial_analogies)
     ael = sub.add_parser("audit-eligibility", help="capture eligibility: a random sample of live captures, labeled "
                          "by two models under a frozen rubric; I mark where they split, and some where they agree, "
                          "blind (sheet, review and score send nothing; draft sends to the model)")
