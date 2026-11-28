@@ -12,7 +12,7 @@ aren't sent again, declines stick, and a method change is held by the re-read ga
 
 import hashlib
 
-from im import citations, egress, llm, reread, synth_trial
+from im import citations, egress, lattice, llm, reread, synth_trial
 from im.config import SynthesizeConfig
 
 STAGE_PREFIX = "synth-1"
@@ -87,8 +87,10 @@ def _origin_observations(conn, idea_ids: list[str]) -> dict[str, list]:
 
 
 def stage(conn, client, monthly_cap_usd: float = 20.0, limit: int | None = None,
-          cfg: SynthesizeConfig = SynthesizeConfig(), held_only: bool = False) -> dict:
-    """Synthesize due connected neighborhoods (or only held ones with `held_only`), at most `limit`."""
+          cfg: SynthesizeConfig = SynthesizeConfig(), held_only: bool = False,
+          embedder=None) -> dict:
+    """Synthesize due connected neighborhoods (or only held ones with `held_only`), at most `limit`. When `embedder`
+    is given and any new syntheses are created, embeds and places cards so they appear on the sky immediately."""
     method = method_version(cfg)
     todo, h = _pending(conn, method)
     stats: dict = {"method": method, "model": cfg.model, "pending": len(todo),
@@ -149,6 +151,9 @@ def stage(conn, client, monthly_cap_usd: float = 20.0, limit: int | None = None,
                        egress_id = excluded.egress_id, created_at = now()""",
                 (e["key"], e["members"], e["input_hash"], method, data["synthesizable"], idea_id, a.egress_id))
         done_keys.add(e["key"])
+    if stats["synthesized"] and embedder is not None:
+        lattice._idea_matrix(conn, embedder)
+        stats["placed"] = lattice.place(conn, embedder.model_version)
     stats["cost_usd"] = round(stats["cost_usd"], 4)
     remaining = [x for x in h if x[0]["key"] not in done_keys]
     held_rep = reread.report("synthesize", [m for _, m, _ in remaining], method,

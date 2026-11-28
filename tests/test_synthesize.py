@@ -4,6 +4,7 @@ import json
 
 from im import checks, cli, config, llm, observations, pipeline, synthesize, web
 
+from helpers import HashEmbedder
 from test_synth_trial import _seed_neighborhood
 
 
@@ -32,9 +33,9 @@ def test_synthesize_stage_creates_candidate_card_lineage_ui_and_reread_gate(pipe
     client, calls = _fake_client(ans)
     scfg = config.SynthesizeConfig()
 
-    stats = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg)
+    stats = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg, embedder=HashEmbedder())
     assert (stats["pending"], stats["synthesized"], stats["declined"], stats["failed"]) == (1, 1, 0, 0)
-    assert len(calls) == 1
+    assert stats["placed"] == 4 and len(calls) == 1
 
     # Synthesis card appears in pub.cards as a candidate and has im.lineage rows with valid citations.
     row = pipe.execute(
@@ -47,11 +48,13 @@ def test_synthesize_stage_creates_candidate_card_lineage_ui_and_reread_gate(pipe
     assert len(lin) == 2 and all(len(obs) >= 1 for _, obs in lin)
     assert all(not rows for rows in checks.run_checks(pipe).values())
 
-    # Web UI surfaces the Synthesis badge on /idea/<id> and the synthesis banner on /threads.
+    # Web UI surfaces the Synthesis badge on /idea/<id>, banner on /threads, and places it on /sky immediately.
     page = web.card(pipe, synth_id)
     assert "Synthesis" in page and "synthesizes" in page
     threads_html = web.threads(pipe)
     assert "Own the build and data stack" in threads_html and f'/idea/{synth_id}' in threads_html
+    assert web.sky(pipe, seed=synth_id) is not None
+    assert web.sky(pipe, constellation=synth_id) is not None
 
     # Idempotent: running again sends nothing.
     again = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg)
