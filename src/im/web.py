@@ -1267,20 +1267,29 @@ def analogies_page(conn, demo: bool = False) -> str:
 
 
 def promote_analogy(conn, analogy_id: str) -> str | None:
-    """Create a real lens from an analogy and mark the analogy promoted (via pub.feedback_events). Returns lens_id."""
+    """Create a Jev-evaluated lens from an analogy, pin in its cited cards, and mark the analogy promoted
+    (all via pub.feedback_events). Returns lens_id."""
+    import uuid
+
     from im import lens
 
-    row = conn.execute("SELECT name, definition FROM pub.analogies WHERE analogy_id = %s", (analogy_id,)).fetchone()
+    row = conn.execute("SELECT name, definition, card_ids FROM pub.analogies WHERE analogy_id = %s",
+                       (analogy_id,)).fetchone()
     if not row:
         return None
-    name, definition = row[0][:80], row[1][:2000]
-    lens_id = lens.add(conn, name, definition)
-    if lens_id is None:
+    name, definition, card_ids = row[0][:80], row[1][:2000], list(row[2] or ())
+    question = f"Does this idea exemplify the structural pattern '{name}': {definition}"[:500]
+    query = {"kind": "jev", "rule": "mean", "cut": 0.7, "deciding": {"pattern": [question, None]}}
+    lens_id = str(uuid.uuid4())
+    lens.record(conn, "lens_add", {"lens_id": lens_id, "name": name, "description": definition, "query": query})
+    if not conn.execute("SELECT 1 FROM pub.lenses WHERE lens_id = %s", (lens_id,)).fetchone():
         existing = conn.execute("SELECT lens_id::text FROM pub.lenses WHERE lower(name) = lower(%s)",
                                 (name,)).fetchone()
         lens_id = existing[0] if existing else None
     if lens_id is None:
         return None
+    for cid in card_ids:
+        lens.record(conn, "lens_pin", {"lens_id": lens_id, "pin": "in"}, str(cid))
     conn.execute("INSERT INTO pub.feedback_events (kind, payload, source) VALUES ('analogy_promote', %s, 'emanation')",
                  (json.dumps({"analogy_id": analogy_id, "lens_id": lens_id}),))
     return lens_id

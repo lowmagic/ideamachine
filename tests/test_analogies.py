@@ -61,11 +61,16 @@ def test_analogies_stage_ui_promote_dismiss_and_tombstone(pipe, cfg, stream):
     rows = pipe.execute("SELECT analogy_id::text, name FROM pub.analogies ORDER BY name").fetchall()
     by_name = {n: aid for aid, n in rows}
 
-    # Promote the first analogy -> creates a real lens in pub.lenses and marks status = promoted.
+    # Promote the first analogy -> creates a Jev lens (not kind='all') with its cited cards pinned in.
     lid = web.promote_analogy(pipe, by_name["Upfront constraint buys freedom"])
     assert lid is not None
-    lens_row = pipe.execute("SELECT name, description FROM pub.lenses WHERE lens_id = %s", (lid,)).fetchone()
-    assert lens_row[0] == "Upfront constraint buys freedom"
+    lens_row = pipe.execute("SELECT name, description, kind, query FROM pub.lenses WHERE lens_id = %s",
+                            (lid,)).fetchone()
+    assert lens_row[0] == "Upfront constraint buys freedom" and lens_row[2] == "jev"
+    assert "pattern" in lens_row[3]["deciding"]
+    members = pipe.execute("SELECT count(*) FROM pub.lens_members WHERE lens_id = %s", (lid,)).fetchone()[0]
+    total = pipe.execute("SELECT count(*) FROM pub.cards").fetchone()[0]
+    assert 2 <= members < total   # only the cited cards (and their shared-segment source), not every card in the lattice
     assert pipe.execute("SELECT status, lens_id::text FROM pub.analogies WHERE analogy_id = %s",
                         (by_name["Upfront constraint buys freedom"],)).fetchone() == ("promoted", lid)
 
