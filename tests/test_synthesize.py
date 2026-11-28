@@ -53,7 +53,8 @@ def test_synthesize_stage_creates_candidate_card_lineage_ui_and_reread_gate(pipe
     assert "Synthesis" in page and "synthesizes" in page
     threads_html = web.threads(pipe)
     assert "Own the build and data stack" in threads_html and f'/idea/{synth_id}' in threads_html
-    assert web.sky(pipe, seed=synth_id) is not None
+    sky_html = web.sky(pipe, seed=synth_id)
+    assert sky_html is not None and f'"{synth_id}"' in sky_html and "synthSprite" in sky_html
     assert web.sky(pipe, constellation=synth_id) is not None
 
     # Idempotent: running again sends nothing.

@@ -81,9 +81,9 @@ const ymd = t => {
   const d = new Date(t * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-const S = D.stars.map(([id, x, y, size, conv, age, title, facts, first, times]) => {
+const S = D.stars.map(([id, x, y, size, conv, age, title, facts, first, times, synth]) => {
   const ts = times || (first != null ? [first] : []);
-  return {id, x, y: -y, size, conv, age, title, facts, first, times: ts,
+  return {id, x, y: -y, size, conv, age, title, facts, first, times: ts, synth: !!synth,
           days: [...new Set(ts.map(ymd))].sort(), rel: 1};
 });
 const byId = new Map(S.map(s => [s.id, s]));
@@ -133,10 +133,47 @@ function sprite(hue, old) {
   }
   return sprites.get(key);
 }
+// Synthesis stars get a warm gold sprite with a crisp diamond ring so they stand out in every hue sector of the sky.
+function synthSprite(old) {
+  const o = Math.round(old * (AGES - 1)), key = -1 - o;
+  if (!sprites.has(key)) {
+    const age = o / (AGES - 1), R = SPRITE / 2, core = R / REACH * (1.15 + .6 * age);
+    const sp = document.createElement("canvas"); sp.width = sp.height = SPRITE;
+    const q = sp.getContext("2d");
+    q.globalCompositeOperation = "lighter";
+    const halo = q.createRadialGradient(R, R, 0, R, R, R);
+    halo.addColorStop(0, `hsla(44, 95%, 68%, ${.36 - .08 * age})`);
+    halo.addColorStop(.32, `hsla(42, 95%, 58%, .12)`);
+    halo.addColorStop(1, `hsla(40, 95%, 50%, 0)`);
+    q.fillStyle = halo; q.fillRect(0, 0, SPRITE, SPRITE);
+    const point = q.createRadialGradient(R, R, 0, R, R, core * 1.4);
+    point.addColorStop(0, `hsla(48, 100%, 96%, ${1 - .2 * age})`);
+    point.addColorStop(.45, `hsla(44, 98%, 74%, ${.95 - .35 * age})`);
+    point.addColorStop(1, `hsla(40, 95%, 55%, 0)`);
+    q.fillStyle = point; q.fillRect(0, 0, SPRITE, SPRITE);
+    const reach = R * .95 * (1 - .6 * age);
+    for (const [dx, dy] of [[1, 0], [0, 1]]) {
+      const spike = q.createLinearGradient(R - dx * reach, R - dy * reach, R + dx * reach, R + dy * reach);
+      spike.addColorStop(0, `hsla(44, 95%, 75%, 0)`);
+      spike.addColorStop(.5, `hsla(46, 100%, 86%, ${.75 * (1 - .5 * age)})`);
+      spike.addColorStop(1, `hsla(44, 95%, 75%, 0)`);
+      q.fillStyle = spike;
+      q.fillRect(R - (dx ? reach : 1.5), R - (dy ? reach : 1.5), dx ? 2 * reach : 3, dy ? 2 * reach : 3);
+    }
+    const d = core * 2.1;
+    q.strokeStyle = `rgba(255, 218, 115, ${.82 - .25 * age})`;
+    q.lineWidth = 2.2;
+    q.beginPath(); q.moveTo(R, R - d); q.lineTo(R + d, R); q.lineTo(R, R + d); q.lineTo(R - d, R); q.closePath();
+    q.stroke();
+    sprites.set(key, sp);
+  }
+  return sprites.get(key);
+}
 for (const s of S) {
   s.old = Math.round(Math.min(s.age / 120, 1) * (AGES - 1)) / (AGES - 1);
   s.bright = .4 + .6 * Math.min(1, Math.log2(1 + s.conv) / 3);
-  s.img = sprite(s.hue, s.old);
+  if (s.synth) s.bright = Math.max(s.bright, .85);
+  s.img = s.synth ? synthSprite(s.old) : sprite(s.hue, s.old);
   const n = Math.abs(Math.sin(s.x * 12.9898 + s.y * 78.233) * 43758.5453) % 1;
   s.phase = n * 6.283; s.pace = .5 + 1.3 * ((n * 7.13) % 1); s.swing = .2 * (1 - .75 * s.old);
 }
