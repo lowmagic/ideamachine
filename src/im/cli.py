@@ -75,6 +75,7 @@ def _run_stages(conn, cfg) -> dict:
             # backlog of pairs spends what the month's cap leaves.
             stats["connect"] = _connect(conn, cfg)
             stats["synthesize"] = _synthesize(conn, cfg)
+            stats["analogies"] = _analogies(conn, cfg)
         from im import weight
 
         stats["weight"] = weight.stage(conn, cfg.weight)   # after matching: weight reads the clusters
@@ -168,6 +169,29 @@ def cmd_synthesize(args) -> None:
     embedder = SentenceEmbedder(cfg.lattice.embedding_model) if limit != 0 else None
     with db.connect(db.pipeline_dsn()) as conn:
         _print(synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, limit, s, embedder=embedder))
+
+
+def _analogies(conn, cfg) -> dict:
+    """Propose cross-topic structural analogies across Syntheses + Pinned + Canonical cards when due."""
+    from im import analogies, llm
+
+    s = cfg.synthesize
+    try:
+        client = llm.client_for(s.model, cfg.egress.zdr) if s.max_per_run != 0 else None
+    except SystemExit as e:
+        return {"stopped": str(e)}
+    return analogies.stage(conn, client, cfg.extract.monthly_cap_usd, s)
+
+
+def cmd_analogies(args) -> None:
+    """Propose cross-topic structural analogies across Syntheses + Pinned + Canonical cards into /analogies."""
+    from im import analogies, llm
+
+    cfg = config.load()
+    s = cfg.synthesize
+    client = llm.client_for(s.model, cfg.egress.zdr)
+    with db.connect(db.pipeline_dsn()) as conn:
+        _print(analogies.stage(conn, client, cfg.extract.monthly_cap_usd, s, force=args.force, top=args.top))
 
 
 def _lenses(conn, cfg) -> dict:
@@ -1246,6 +1270,11 @@ def main(argv=None) -> None:
     sy.add_argument("--limit", type=int, help="at most this many neighborhoods (default: [synthesize] max_per_run; "
                     "0: only count them, sending nothing)")
     sy.set_defaults(func=cmd_synthesize)
+    an = sub.add_parser("analogies", help="propose cross-topic structural analogies across Syntheses, Pinned and "
+                        "Canonical cards for /analogies")
+    an.add_argument("--force", action="store_true", help="run even if fewer than 10 new cards arrived since last run")
+    an.add_argument("--top", type=int, default=8, help="max analogies to propose (default: 8)")
+    an.set_defaults(func=cmd_analogies)
     mg = sub.add_parser("merge", help="merge cluster OTHER into KEEP: its captures, observations and connections move "
                         "to KEEP, whose title and statement stay; OTHER is no card or matcher candidate from then on")
     mg.add_argument("keep", help="the cluster to keep (its id)")

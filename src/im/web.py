@@ -130,7 +130,7 @@ def _rows(conn, sql: str, args=()) -> list[dict]:
 
 EMANATION_VIEWS = (("/sky", "Sky"), ("/trails", "Trails"), ("/echoes", "Echoes"), ("/threads", "Threads"),
                    ("/apart", "Apart"), ("/crossroads", "Crossroads"))
-TRELLIS_VIEWS = (("/lenses", "Lenses"), ("/tree", "Tree"), ("/grid", "Grid"))
+TRELLIS_VIEWS = (("/lenses", "Lenses"), ("/analogies", "Analogies"), ("/tree", "Tree"), ("/grid", "Grid"))
 
 
 def feed(conn, show: str = "candidates", page: int = 0, demo: bool = False) -> str:
@@ -752,27 +752,17 @@ def grid(conn, demo: bool = False) -> str:
                 f'{stars}</svg>{name}{facts}<small><a href="/sky?lit={lit}">on the sky</a>'
                 f'<a href="/tree?lit={lit}">on the tree</a></small></section>')
 
-    placed = []
-    for place, x in sorted(lens.places(conn, "grid").items(), key=lambda p: int(p[0])):
+    lenses = sorted((x for x in lens.stored(conn, demo) if x["state"] != "archived"), key=lambda x: x["name"].lower())
+    cells = []
+    for x in lenses:
         order = sorted((str(m["idea_id"]) for m in lens.members(conn, x["id"], demo) if str(m["idea_id"]) in cards),
                        key=when)
-        placed.append(cell(order, f'<b><a href="/lens/{x["id"]}">{_e(x["name"])}</a></b>',
-                           f'<small>{len(order)} card{"s" * (len(order) != 1)} · a lens</small>'))
-    standing = []
-    for group in lens.neighbourhoods(pairs):
-        if len(group) < GRID_CARDS:
-            continue
-        order = sorted(group, key=when)
-        standing.append((when(order[0]), cell(order, f'<b>{_e(cards[order[0]]["title"])}</b>',
-                                              f'<small>{len(order)} cards · began '
-                                              f'{_when(cards[order[0]]["first_said"])}</small>')))
-    standing.sort(key=lambda c: c[0])
-    cells = placed + [c for _, c in standing]
-    body = (f'<h1>Grid</h1><p class="lede">{len(placed)} lens{"es" * (len(placed) != 1)} I placed '
-            f'(<a href="/board/grid">the board</a>), then {len(standing)} neighborhood{"s" * (len(standing) != 1)} '
-            f'of connected cards standing in for the lenses not made yet, each named by the first thing said in it, '
-            f'in the order they began. A star is a card, placed as the sky places it among the others.</p>'
-            + (f'<div class="grid">{"".join(cells)}</div>' if cells else "<p>Nothing here.</p>"))
+        cells.append(cell(order, f'<b><a href="/lens/{x["id"]}">{_e(x["name"])}</a></b>',
+                          f'<small>{len(order)} card{"s" * (len(order) != 1)}</small>'))
+    body = (f'<h1>Grid</h1><p class="lede">{len(cells)} lens{"es" * (len(cells) != 1)}, alphabetical '
+            f'(<a href="/lenses">manage lenses</a>). Each star is a card, placed as the sky places it among the '
+            f'others.</p>'
+            + (f'<div class="grid">{"".join(cells)}</div>' if cells else "<p>No lenses yet.</p>"))
     return _GRID.replace("{body}", body)
 
 
@@ -1229,9 +1219,79 @@ def lenses_page(conn, demo: bool = False) -> str:
         + (f'<p>{_e(x["description"])}</p>' if x["description"] else "") + "</li>" for x in lens.stored(conn, demo))
     make = "" if demo else (f'<h2>Make a lens</h2><form method="post" action="/lenses">{_lens_fields()}'
                             "<button>Make it</button></form>")
-    return _page("Lenses", '<nav><a href="/">Feed</a><a href="/board/tree">the Tree board</a><a href="/board/grid">'
-                           f'the Grid board</a></nav><h1>Lenses</h1><ol>{items or "<li>No lenses yet.</li>"}</ol>'
-                           f'{make}')
+    return _page("Lenses", '<nav><a href="/">Feed</a><a href="/analogies">Analogies</a><a href="/grid">Grid</a>'
+                           '<a href="/board/tree">the Tree board</a></nav>'
+                           f'<h1>Lenses</h1><ol>{items or "<li>No lenses yet.</li>"}</ol>{make}')
+
+
+def analogies_page(conn, demo: bool = False) -> str:
+    """/analogies: cross-topic structural analogies proposed across Syntheses, Pinned, and Canonical cards;
+    outside demo mode, one click promotes an analogy into a real lens or dismisses it."""
+    v = _views(demo)
+    rows = _rows(conn, f"""SELECT analogy_id::text AS id, name, definition, why, card_ids, status,
+                                  lens_id::text AS lens_id, created_at
+                           FROM {v}analogies WHERE status <> 'dismissed'
+                           ORDER BY status = 'pending' DESC, created_at DESC""")
+    all_ids = sorted({str(cid) for r in rows for cid in (r["card_ids"] or ())})
+    titles = {str(r["idea_id"]): r["title"] for r in _rows(
+        conn, f"SELECT idea_id, title FROM {v}cards WHERE idea_id = ANY(%s::uuid[])", (all_ids,))} if all_ids else {}
+    pending = [r for r in rows if r["status"] == "pending"]
+    promoted = [r for r in rows if r["status"] == "promoted"]
+
+    def render_item(r: dict) -> str:
+        cids = [str(c) for c in (r["card_ids"] or ()) if str(c) in titles]
+        cited = "".join(f'<li><a href="/idea/{cid}">{_e(titles[cid])}</a></li>' for cid in cids)
+        sky = f'<a class="btn view" href="/sky?lit={",".join(cids)}">Light on sky</a>' if cids else ""
+        if r["status"] == "promoted" and r["lens_id"]:
+            ctrl = f'<p class="explore-links">{sky}<a class="btn view" href="/lens/{r["lens_id"]}">Open lens</a></p>'
+        elif demo:
+            ctrl = f'<p class="explore-links">{sky}</p>' if sky else ""
+        else:
+            ctrl = (f'<div class="explore-links">{sky}'
+                    f'<form class="inline" method="post" action="/analogies/{r["id"]}/promote">'
+                    f'<button>Make lens</button></form>'
+                    f'<form class="inline" method="post" action="/analogies/{r["id"]}/dismiss">'
+                    f'<button class="dim">Dismiss</button></form></div>')
+        return (f'<article class="card"><h3>{_e(r["name"])}</h3><p>{_e(r["definition"])}</p>'
+                f'<p class="meta">{_e(r["why"])}</p>'
+                + (f'<ul>{cited}</ul>' if cited else "") + ctrl + "</article>")
+
+    body = ('<nav><a href="/">Feed</a><a href="/lenses">Lenses</a><a href="/grid">Grid</a>'
+            '<a href="/threads">Threads</a></nav><h1>Analogies</h1>'
+            '<p class="meta">Cross-topic structural moves spotted across your Syntheses, Pinned, and Canonical cards. '
+            'Promoting one turns it into a lens that Jev sweeps across your whole lattice.</p>'
+            + ("".join(render_item(r) for r in pending) if pending else "<p>No pending analogies.</p>")
+            + (f'<h2>Promoted to lenses ({len(promoted)})</h2>' + "".join(render_item(r) for r in promoted)
+               if promoted else ""))
+    return _page("Analogies", body)
+
+
+def promote_analogy(conn, analogy_id: str) -> str | None:
+    """Create a real lens from an analogy and mark the analogy promoted (via pub.feedback_events). Returns lens_id."""
+    from im import lens
+
+    row = conn.execute("SELECT name, definition FROM pub.analogies WHERE analogy_id = %s", (analogy_id,)).fetchone()
+    if not row:
+        return None
+    name, definition = row[0][:80], row[1][:2000]
+    lens_id = lens.add(conn, name, definition)
+    if lens_id is None:
+        existing = conn.execute("SELECT lens_id::text FROM pub.lenses WHERE lower(name) = lower(%s)",
+                                (name,)).fetchone()
+        lens_id = existing[0] if existing else None
+    if lens_id is None:
+        return None
+    conn.execute("INSERT INTO pub.feedback_events (kind, payload, source) VALUES ('analogy_promote', %s, 'emanation')",
+                 (json.dumps({"analogy_id": analogy_id, "lens_id": lens_id}),))
+    return lens_id
+
+
+def dismiss_analogy(conn, analogy_id: str) -> bool:
+    if not conn.execute("SELECT 1 FROM pub.analogies WHERE analogy_id = %s", (analogy_id,)).fetchone():
+        return False
+    conn.execute("INSERT INTO pub.feedback_events (kind, payload, source) VALUES ('analogy_dismiss', %s, 'emanation')",
+                 (json.dumps({"analogy_id": analogy_id}),))
+    return True
 
 
 def _in_by(member: dict) -> str:
@@ -1647,6 +1707,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, grid(conn, demo))
             if url.path == "/lenses":
                 return self._send(200, lenses_page(conn, demo))
+            if url.path == "/analogies":
+                return self._send(200, analogies_page(conn, demo))
             if url.path in ("/board/tree", "/board/grid"):
                 return self._send(200, board_page(conn, url.path.removeprefix("/board/"), demo))
             if url.path == "/crossroads":   # anywhere: a card at random
@@ -1694,6 +1756,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(303, headers={"Location": "/"})
         if self._lens_writes(url.path, form):
             return
+        an = re.fullmatch(r"/analogies/([0-9a-f-]{36})/(promote|dismiss)", url.path)
+        if an and _UUID.match(an[1]):
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                if self._demo(conn):
+                    return self._send(403, _page("Demo mode", "Nothing can be changed in demo mode."))
+                if an[2] == "promote":
+                    lid = promote_analogy(conn, an[1])
+                    return self._send(303, headers={"Location": f"/lens/{lid}"}) if lid \
+                        else self._send(404, _page("Not found", "Not found."))
+                ok = dismiss_analogy(conn, an[1])
+                return self._send(303, headers={"Location": "/analogies"}) if ok \
+                    else self._send(404, _page("Not found", "Not found."))
         if edit and _UUID.match(edit[1]):
             with psycopg.connect(self.dsn, autocommit=True) as conn:
                 if self._demo(conn):
