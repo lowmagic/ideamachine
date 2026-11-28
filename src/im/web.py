@@ -357,6 +357,8 @@ def card(conn, idea_id: str, demo: bool = False) -> str | None:
     dtag = lambda nid: ' <span class="tag dropped">dropped</span>' if nid in neighbor_dismissed else ""  # noqa: E731
 
     badges = []
+    if r["origin"] == "synthesis":
+        badges.append('<span class="badge">Synthesis</span>')
     if dropped:
         badges.append('<span class="badge dropped">Dropped</span>')
         if dropped["reason"]:
@@ -1035,6 +1037,18 @@ def threads(conn, demo: bool = False) -> str:
                 months.pop()
             months.append((column, f'<line x1="{column * step}" x2="{column * step}" y1="0" y2="22"/>'
                                    f'<text x="{column * step + 3}" y="10">{t.strftime("%b")}</text>'))
+    # Map source card -> non-dismissed syntheses that cite it, so each thread can show its synthesis at the top.
+    synth_by_src: dict = defaultdict(list)
+    synth_cards: dict = {}
+    for sid, tid, stitle, sstmt in conn.execute(
+            f"""SELECT l.from_id::text, l.to_id::text, c.title, c.statement
+                FROM pub.card_lineage l JOIN {v}cards c ON c.idea_id = l.from_id
+                WHERE l.kind = 'synthesizes' {"AND NOT c.redacted" if demo else ""}"""):
+        synth_by_src[tid].append(sid)
+        synth_cards[sid] = (stitle, sstmt)
+    if not demo and synth_cards:
+        for did in _dismissed_ids(conn, list(synth_cards)):
+            synth_cards.pop(did, None)
     rows = []
     for t in found:
         first, cols = cards[t["cards"][0]], sorted(t["knots"])
@@ -1045,12 +1059,21 @@ def threads(conn, demo: bool = False) -> str:
         listed = "".join(
             f'<li><a href="/crossroads/{i}"><small>{_when(said[i][0][0])}</small><b>{_e(cards[i]["title"])}</b>'
             f'<q>{_e(said[i][0][2])}</q></a></li>' for i in t["cards"])
+        synths = []
+        seen_s: set[str] = set()
+        for cid in t["cards"]:
+            for sid in synth_by_src.get(cid, ()):
+                if sid in synth_cards and sid not in seen_s:
+                    seen_s.add(sid)
+                    stitle, sstmt = synth_cards[sid]
+                    synths.append(f'<p class="on">Synthesis: <a href="/idea/{sid}"><b>{_e(stitle)}</b></a>'
+                                  f' — {_e(sstmt)}</p>')
         rows.append(
             f'<details style="--hue: {t["hue"]}"><summary><span><b>{_e(first["title"])}</b><small>{len(t["cards"])} '
             f'cards · {len(cols)} conversations · over {_apart(t["ended"], t["began"])}</small></span>'
             f'<svg viewBox="0 0 {n * step} 22" preserveAspectRatio="none"><line x1="{cols[0] * step + step / 2}" '
             f'x2="{cols[-1] * step + step / 2}" y1="11" y2="11"/></svg>'
-            f'<svg viewBox="0 0 {n * step} 22">{knots}</svg></summary><p class="on">Light its cards '
+            f'<svg viewBox="0 0 {n * step} 22">{knots}</svg></summary>{"".join(synths)}<p class="on">Light its cards '
             f'<a href="/sky?lit={",".join(t["cards"])}">on the sky</a> '
             f'<a href="/tree?lit={",".join(t["cards"])}">on the tree</a></p><ol>{listed}</ol></details>')
     body = (f'<h1>Threads</h1><p class="lede">{len(found)} thread{"s" * (len(found) != 1)}: neighborhoods of connected '

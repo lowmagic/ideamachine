@@ -74,6 +74,7 @@ def _run_stages(conn, cfg) -> dict:
             # After matching, whose relate rebuilds the stand-ins the judge replaces; last of the paid stages, so a
             # backlog of pairs spends what the month's cap leaves.
             stats["connect"] = _connect(conn, cfg)
+            stats["synthesize"] = _synthesize(conn, cfg)
         from im import weight
 
         stats["weight"] = weight.stage(conn, cfg.weight)   # after matching: weight reads the clusters
@@ -139,6 +140,30 @@ def _connect(conn, cfg) -> dict:
     except SystemExit as e:
         return {"stopped": str(e)}
     return connect.stage(conn, judge, screen, cfg.extract.monthly_cap_usd, c.max_pairs_per_run, c)
+
+
+def _synthesize(conn, cfg) -> dict:
+    """Synthesize due connected neighborhoods, at most [synthesize] max_per_run, or say why it couldn't."""
+    from im import llm, synthesize
+
+    s = cfg.synthesize
+    try:
+        client = llm.client_for(s.model, cfg.egress.zdr) if s.max_per_run != 0 else None
+    except SystemExit as e:
+        return {"stopped": str(e)}
+    return synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, s.max_per_run, s)
+
+
+def cmd_synthesize(args) -> None:
+    """Run the Synthesis stage on due connected neighborhoods."""
+    from im import llm, synthesize
+
+    cfg = config.load()
+    s = cfg.synthesize
+    limit = s.max_per_run if args.limit is None else args.limit
+    client = llm.client_for(s.model, cfg.egress.zdr) if limit != 0 else None
+    with db.connect(db.pipeline_dsn()) as conn:
+        _print(synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, limit, s))
 
 
 def _lenses(conn, cfg) -> dict:
@@ -300,7 +325,7 @@ def cmd_pending(args) -> None:
                "their_last_reads_cost_usd": round(float(last_read or 0), 2),
                "items_to_match": len(lattice._pending_items(conn))}
         reports = {"extract": extract.held_report(conn, held, cfg.extract.model, pv)} | {
-            stage: _held(conn, cfg, stage) for stage in ("sensitivity", "connect", "merges", "lenses")}
+            stage: _held(conn, cfg, stage) for stage in ("sensitivity", "connect", "merges", "lenses", "synthesize")}
         out["held"] = {stage: r for stage, r in reports.items() if r}
     _print(out)
     if args.expect_none_resent and out["already_extracted_would_resend"]:
@@ -309,7 +334,7 @@ def cmd_pending(args) -> None:
 
 def _held(conn, cfg, stage: str) -> dict | None:
     """What the re-read gate holds in `stage` (reread.report, or None), sending and writing nothing."""
-    from im import connect, extract, lens_run, merge, sensitivity
+    from im import connect, extract, lens_run, merge, sensitivity, synthesize
 
     if stage == "extract":
         x = cfg.extract
@@ -322,6 +347,8 @@ def _held(conn, cfg, stage: str) -> dict | None:
         return connect.held(conn, cfg.connect)
     if stage == "lenses":
         return lens_run.held(conn)
+    if stage == "synthesize":
+        return synthesize.held(conn, cfg.synthesize)
     return merge.screen(conn, None, 0)[1].get("held")
 
 
@@ -338,7 +365,7 @@ def cmd_reread(args) -> None:
 
 def _reread(conn, cfg, stage: str, limit: int | None) -> dict:
     """Run `stage` on its held work only, at most `limit` items (None: all)."""
-    from im import connect, extract, jev, lens_run, llm, merge, sensitivity
+    from im import connect, extract, jev, lens_run, llm, merge, sensitivity, synthesize
     from im.lattice import SentenceEmbedder
 
     cap = cfg.extract.monthly_cap_usd
@@ -358,6 +385,9 @@ def _reread(conn, cfg, stage: str, limit: int | None) -> dict:
     if stage == "lenses":
         return lens_run.stage(conn, jev.Jev(), SentenceEmbedder(cfg.lattice.embedding_model), cap, limit,
                               held_only=True)
+    if stage == "synthesize":
+        s = cfg.synthesize
+        return synthesize.stage(conn, llm.client_for(s.model, cfg.egress.zdr), cap, limit, s, held_only=True)
     return merge.screen(conn, jev.Jev(), limit, cap, held_only=True)[1]
 
 
@@ -1185,6 +1215,10 @@ def main(argv=None) -> None:
     cn.add_argument("--limit", type=int, help="ask about at most this many pairs this time (0: send nothing, only "
                     "count what's nominated and due)")
     cn.set_defaults(func=cmd_connect)
+    sy = sub.add_parser("synthesize", help="synthesize due connected neighborhoods into proposed ideas")
+    sy.add_argument("--limit", type=int, help="at most this many neighborhoods (default: [synthesize] max_per_run; "
+                    "0: only count them, sending nothing)")
+    sy.set_defaults(func=cmd_synthesize)
     mg = sub.add_parser("merge", help="merge cluster OTHER into KEEP: its captures, observations and connections move "
                         "to KEEP, whose title and statement stay; OTHER is no card or matcher candidate from then on")
     mg.add_argument("keep", help="the cluster to keep (its id)")
