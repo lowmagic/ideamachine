@@ -595,7 +595,7 @@ def test_a_lens_placed_on_the_tree_and_the_grid_takes_its_place_from_the_stand_i
     assert lenses[new] == lenses[coffee] == [0] and lenses[build] == []
     page = as_app(admin, web.grid)
     first = page.split("<section>")[1]
-    assert f'href="/lens/{made}"' in first and first.count("<circle") == 2 and "1 lens I placed" in page
+    assert f'href="/lens/{made}"' in first and first.count("<circle") == 2 and "alphabetical" in page
     board = as_app(admin, web.board_page, "tree")
     assert "Kether" in board and f'href="/lens/{made}"' in board and "Path 11, Aleph (Kether to Chokmah)" in board
     as_app(admin, web.place, "tree", "kether", "")   # leave Kether to its stand-in again
@@ -692,24 +692,33 @@ def test_the_sky_says_when_each_card_was_first_said_for_replay(matched, admin): 
     assert star[8] == int(first.timestamp())
 
 
-def test_a_grid_cell_is_a_neighbourhood_drawn_as_the_sky_places_it(matched, admin):  # noqa: F811
-    from im import lattice
+def test_a_grid_cell_is_a_lens_drawn_alphabetically_without_fake_standins(matched, admin):  # noqa: F811
+    from im import lattice, lens
     from helpers import HashEmbedder
 
     lattice.place(matched, HashEmbedder().model_version)
     build, coffee, new = (idea(matched, t) for t in (
         "Broken builds as signal", "The coffee order is the real meeting.", "Something new"))
-    assert "then 0 neighborhoods" in as_app(admin, web.grid)     # the fixture's pair is too few for a cell
     for a, b in ((build, coffee), (coffee, new), (build, new)):
         judged(matched, a, b, "related")
+    # Connected neighborhoods without real lenses do not add fake stand-in cells.
+    n_before = len([x for x in as_app(admin, lens.stored) if x["state"] != "archived"])
+    assert f'{n_before} lens{"es" * (n_before != 1)}, alphabetical' in as_app(admin, web.grid)
+
+    z = as_app(admin, lambda c: lens.add(c, "Zeta", kind="none"))
+    a = as_app(admin, lambda c: lens.add(c, "Alpha", kind="none"))
+    for i in (build, coffee, new):
+        as_app(admin, lambda c, i=i: lens.record(c, "lens_pin", {"lens_id": a, "pin": "in"}, i))
     page = as_app(admin, web.grid)
-    cell = page.split("<section>")[1]
-    assert "then 1 neighborhood " in page and cell.count("<circle") == 3 and cell.count("<line") == 3   # cards, links
-    assert "3 cards" in cell and all(f'href="/crossroads/{i}"' in cell for i in (build, coffee, new))
+    assert f"{n_before + 2} lenses, alphabetical" in page and page.index("Alpha") < page.index("Zeta")
+    cell = next(s for s in page.split("<section>")[1:] if f'href="/lens/{a}"' in s)
+    assert cell.count("<circle") == 3 and cell.count("<line") == 3
+    assert all(f'href="/crossroads/{i}"' in cell for i in (build, coffee, new))
     assert 'href="/sky?lit=' in cell and 'href="/tree?lit=' in cell
     as_app(admin, lambda c: c.execute("""INSERT INTO pub.feedback_events (kind, idea_id, payload)
                                          VALUES ('idea_sensitive', %s, '{"sensitive": true}')""", (new,)))
-    assert "then 0 neighborhoods" in as_app(admin, web.grid, True)   # demo mode: a sensitive card is in no cell
+    demo_cell = next(s for s in as_app(admin, web.grid, True).split("<section>")[1:] if f'href="/lens/{a}"' in s)
+    assert demo_cell.count("<circle") == 2   # demo mode: sensitive card omitted from cell
 
 
 def test_crossroads_shows_where_its_doors_are_on_the_map(matched, admin):  # noqa: F811
