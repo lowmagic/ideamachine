@@ -145,25 +145,29 @@ def _connect(conn, cfg) -> dict:
 def _synthesize(conn, cfg) -> dict:
     """Synthesize due connected neighborhoods, at most [synthesize] max_per_run, or say why it couldn't."""
     from im import llm, synthesize
+    from im.lattice import SentenceEmbedder
 
     s = cfg.synthesize
     try:
         client = llm.client_for(s.model, cfg.egress.zdr) if s.max_per_run != 0 else None
     except SystemExit as e:
         return {"stopped": str(e)}
-    return synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, s.max_per_run, s)
+    embedder = SentenceEmbedder(cfg.lattice.embedding_model) if s.max_per_run != 0 else None
+    return synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, s.max_per_run, s, embedder=embedder)
 
 
 def cmd_synthesize(args) -> None:
     """Run the Synthesis stage on due connected neighborhoods."""
     from im import llm, synthesize
+    from im.lattice import SentenceEmbedder
 
     cfg = config.load()
     s = cfg.synthesize
     limit = s.max_per_run if args.limit is None else args.limit
     client = llm.client_for(s.model, cfg.egress.zdr) if limit != 0 else None
+    embedder = SentenceEmbedder(cfg.lattice.embedding_model) if limit != 0 else None
     with db.connect(db.pipeline_dsn()) as conn:
-        _print(synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, limit, s))
+        _print(synthesize.stage(conn, client, cfg.extract.monthly_cap_usd, limit, s, embedder=embedder))
 
 
 def _lenses(conn, cfg) -> dict:
@@ -387,7 +391,8 @@ def _reread(conn, cfg, stage: str, limit: int | None) -> dict:
                               held_only=True)
     if stage == "synthesize":
         s = cfg.synthesize
-        return synthesize.stage(conn, llm.client_for(s.model, cfg.egress.zdr), cap, limit, s, held_only=True)
+        return synthesize.stage(conn, llm.client_for(s.model, cfg.egress.zdr), cap, limit, s, held_only=True,
+                                embedder=SentenceEmbedder(cfg.lattice.embedding_model))
     return merge.screen(conn, jev.Jev(), limit, cap, held_only=True)[1]
 
 

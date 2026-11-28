@@ -588,7 +588,7 @@ def sky(conn, seed: str | None = None, demo: bool = False, lens_id: str | None =
         stars.append([sid, round(float(r["x"]), 4), round(float(r["y"]), 4),
                       SIZES[r["maturity"]] + (r["kept_as"] == "canonical"), r["conversations"],
                       max((now - r["last_seen"]).days, 0) if r["last_seen"] else 365, r["title"] or "", _facts(r),
-                      first, times])
+                      first, times, int(r["origin"] == "synthesis")])
     links = sorted({tuple(sorted((index[a], index[b]))) for a, b in conn.execute(
         """SELECT a::text, b::text FROM pub.card_links UNION ALL SELECT from_id::text, to_id::text FROM pub.card_lineage""")
         if a in index and b in index and a != b})
