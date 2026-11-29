@@ -940,5 +940,7 @@ def test_sensitivity_filters_and_redaction_across_views(served, matched, admin):
         request(served, "GET", "/sky?hide=none&redact=0", cookie=cookie)[2])["stars"]}
     assert demo_titles[coffee] == "" and demo_titles[rude] == "████ happens"
     demo_sens = request(served, "GET", "/sensitivity", cookie=cookie)[2]
-    assert "Sensitivity (demo mode)" in demo_sens and "Flagged cards" not in demo_sens
+    assert ("Sensitivity (demo mode)" in demo_sens
+            and "The coffee order" not in demo_sens
+            and 'action="/sensitivity/filter"' not in demo_sens)
     assert request(served, "POST", "/sensitivity/filter", "scope=web", cookie)[0] == 403
