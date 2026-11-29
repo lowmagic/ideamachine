@@ -927,16 +927,18 @@ def test_sensitivity_filters_and_redaction_across_views(served, matched, admin):
                    "scope=view:sky&redact_profanity=on", cookie)[0] == 303
     feed_html = request(served, "GET", "/", cookie=cookie)[2]
     assert coffee not in feed_html and "████ happens" in feed_html
-    sky_html = request(served, "GET", "/sky", cookie=cookie)[2]
-    assert "The coffee order" in sky_html and "████ happens" in sky_html
+    sky_titles = {s[0]: s[6] for s in sky_data(request(served, "GET", "/sky", cookie=cookie)[2])["stars"]}
+    assert sky_titles[coffee] == "The coffee order is the real meeting." and sky_titles[rude] == "████ happens"
     # Ad-hoc URL override works outside demo mode.
-    sky_masked = request(served, "GET", "/sky?hide=violence&redact=0", cookie=cookie)[2]
-    assert "The coffee order" not in sky_masked and "Shit happens" in sky_masked
+    masked_titles = {s[0]: s[6] for s in sky_data(
+        request(served, "GET", "/sky?hide=violence&redact=0", cookie=cookie)[2])["stars"]}
+    assert masked_titles[coffee] == "" and masked_titles[rude] == "Shit happens"
 
     # Demo mode ignores URL overrides, hides violence, redacts profanity in place, and isolates /sensitivity.
     assert request(served, "POST", "/demo", "action=on", cookie)[0] == 303
-    demo_sky = request(served, "GET", "/sky?hide=none&redact=0", cookie=cookie)[2]
-    assert "The coffee order" not in demo_sky and "████ happens" in demo_sky
+    demo_titles = {s[0]: s[6] for s in sky_data(
+        request(served, "GET", "/sky?hide=none&redact=0", cookie=cookie)[2])["stars"]}
+    assert demo_titles[coffee] == "" and demo_titles[rude] == "████ happens"
     demo_sens = request(served, "GET", "/sensitivity", cookie=cookie)[2]
     assert "Sensitivity (demo mode)" in demo_sens and "Flagged cards" not in demo_sens
     assert request(served, "POST", "/sensitivity/filter", "scope=web", cookie)[0] == 403
