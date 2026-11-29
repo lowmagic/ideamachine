@@ -225,7 +225,7 @@ def test_demo_mode_blanks_a_sensitive_star_and_leaves_it_out_of_every_list(match
                                              (new,)).fetchall()) == [(0,)]
 
 
-def test_demo_mode_is_one_setting_off_only_with_the_token_and_takes_nothing(served, matched):  # noqa: F811
+def test_demo_mode_unlocks_without_token_unless_forced(served, matched, monkeypatch):  # noqa: F811
     new = str(idea(matched, "Something new"))
     _, headers, _ = request(served, "POST", "/login", f"token={TOKEN}")
     cookie = headers["Set-Cookie"].split(";")[0]
@@ -235,12 +235,15 @@ def test_demo_mode_is_one_setting_off_only_with_the_token_and_takes_nothing(serv
     assert request(served, "POST", f"/idea/{new}", "action=dismiss", cookie)[0] == 403
     assert request(served, "POST", f"/idea/{new}", "action=dismiss&reason=not_for_me", cookie)[0] == 403
     assert "saying why" not in request(served, "GET", f"/idea/{new}", cookie=cookie)[2]
-    # Whoever I hand the phone to can't turn it off: that takes the token.
-    assert request(served, "POST", "/demo", "action=off", cookie)[0] == 403
-    assert request(served, "POST", "/demo", "action=off&token=another-long-enough-token", cookie)[0] == 403
-    assert "leave demo mode" in request(served, "GET", "/", cookie=cookie)[2]
-    assert request(served, "POST", "/demo", f"action=off&token={TOKEN}", cookie)[0] == 303
+    # Turning demo mode off requires no token unless started with `--demo` (`demo_only`).
+    assert request(served, "POST", "/demo", "action=off", cookie)[0] == 303
     assert "leave demo mode" not in request(served, "GET", "/", cookie=cookie)[2]
+
+    monkeypatch.setattr(web.Handler, "demo_only", True)
+    assert "leave demo mode" in request(served, "GET", "/", cookie=cookie)[2]
+    assert "can't be turned off here" in request(served, "GET", "/demo", cookie=cookie)[2]
+    assert request(served, "POST", "/demo", "action=off", cookie)[0] == 403
+    assert "leave demo mode" in request(served, "GET", "/", cookie=cookie)[2]
 
 
 def test_a_dismissal_may_say_why_and_each_reason_is_counted(matched, admin, monkeypatch, capsys):  # noqa: F811
@@ -361,6 +364,8 @@ def test_feed_buttons_and_sky_constellation_and_moments_without_db():
                 return Cursor([tuple(r[k] for k in cols) for r in cards], cols)
             if "card_moments" in sql:
                 return Cursor([("a", t0), ("a", t0), ("a", t1), ("b", t0)])
+            if "sensitivity" in sql:
+                return Cursor([])
             return Cursor([("a", "b")])
 
     obs_feed = web.feed(Conn(), "observations")
@@ -886,3 +891,56 @@ def test_card_previous_next_walks_conversation_and_skips_dropped_cards(matched, 
     demo_build = as_app(admin, web.card, build, True)
     assert coffee not in demo_build and f'id="nav-next" href="/idea/{new}"' in demo_build
     assert "nav-next-active" not in demo_build
+
+
+def test_sensitivity_filters_and_redaction_across_views(served, matched, admin):  # noqa: F811
+    from im import jev, sensitivity
+
+    coffee = str(idea(matched, "The coffee order is the real meeting."))
+    rude = str(idea(matched, "Something new"))
+    as_app(admin, lambda c: c.execute(
+        "INSERT INTO pub.feedback_events (kind, idea_id, payload) VALUES ('idea_correct', %s, %s)",
+        (rude, json.dumps({"title": "Shit happens", "statement": "Damn builds fail."}))))
+
+    # Tag coffee with violence + profanity (rude card) via fake Jev.
+    def post(body):
+        txt = json.dumps(body["state"]).lower()
+        answers = {q: {"type": "noul",
+                       "noul": 0.9 if (q == "violence" and "coffee" in txt) or (q == "profanity" and "shit" in txt)
+                       else 0.1}
+                   for q in body["questions"]}
+        return {"model": "jev-1.14.0", "answers": answers, "usage": {"input_tokens": 100}}
+
+    sensitivity.tag_stage(matched, jev.Jev(post=post))
+
+    _, headers, _ = request(served, "POST", "/login", f"token={TOKEN}")
+    cookie = headers["Set-Cookie"].split(";")[0]
+
+    # /sensitivity renders flagged cards and category scopes when not in demo mode.
+    s_html = request(served, "GET", "/sensitivity", cookie=cookie)[2]
+    assert "Flagged cards" in s_html and "The coffee order" in s_html
+
+    # Setting web scope to hide violence + redact profanity affects /, while view:sky override keeps coffee on /sky.
+    assert request(served, "POST", "/sensitivity/filter",
+                   "scope=web&hide=violence&redact_profanity=on", cookie)[0] == 303
+    assert request(served, "POST", "/sensitivity/filter",
+                   "scope=view:sky&redact_profanity=on", cookie)[0] == 303
+    feed_html = request(served, "GET", "/", cookie=cookie)[2]
+    assert coffee not in feed_html and "████ happens" in feed_html
+    sky_titles = {s[0]: s[6] for s in sky_data(request(served, "GET", "/sky", cookie=cookie)[2])["stars"]}
+    assert sky_titles[coffee] == "The coffee order is the real meeting." and sky_titles[rude] == "████ happens"
+    # Ad-hoc URL override works outside demo mode.
+    masked_titles = {s[0]: s[6] for s in sky_data(
+        request(served, "GET", "/sky?hide=violence&redact=0", cookie=cookie)[2])["stars"]}
+    assert masked_titles[coffee] == "" and masked_titles[rude] == "Shit happens"
+
+    # Demo mode ignores URL overrides, hides violence, redacts profanity in place, and isolates /sensitivity.
+    assert request(served, "POST", "/demo", "action=on", cookie)[0] == 303
+    demo_titles = {s[0]: s[6] for s in sky_data(
+        request(served, "GET", "/sky?hide=none&redact=0", cookie=cookie)[2])["stars"]}
+    assert demo_titles[coffee] == "" and demo_titles[rude] == "████ happens"
+    demo_sens = request(served, "GET", "/sensitivity", cookie=cookie)[2]
+    assert ("Sensitivity (demo mode)" in demo_sens
+            and "The coffee order" not in demo_sens
+            and 'action="/sensitivity/filter"' not in demo_sens)
+    assert request(served, "POST", "/sensitivity/filter", "scope=web", cookie)[0] == 403

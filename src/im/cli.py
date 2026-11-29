@@ -76,6 +76,7 @@ def _run_stages(conn, cfg) -> dict:
             stats["connect"] = _connect(conn, cfg)
             stats["synthesize"] = _synthesize(conn, cfg)
             stats["analogies"] = _analogies(conn, cfg)
+            stats["tensions"] = _tensions(conn, cfg)
         from im import weight
 
         stats["weight"] = weight.stage(conn, cfg.weight)   # after matching: weight reads the clusters
@@ -192,6 +193,29 @@ def cmd_analogies(args) -> None:
     client = llm.client_for(s.model, cfg.egress.zdr)
     with db.connect(db.pipeline_dsn()) as conn:
         _print(analogies.stage(conn, client, cfg.extract.monthly_cap_usd, s, force=args.force, top=args.top))
+
+
+def _tensions(conn, cfg) -> dict:
+    """Propose cross-topic tensions across Syntheses + Pinned + Canonical cards when due."""
+    from im import llm, tensions
+
+    s = cfg.synthesize
+    try:
+        client = llm.client_for(s.model, cfg.egress.zdr) if s.max_per_run != 0 else None
+    except SystemExit as e:
+        return {"stopped": str(e)}
+    return tensions.stage(conn, client, cfg.extract.monthly_cap_usd, s)
+
+
+def cmd_tensions(args) -> None:
+    """Propose cross-topic tensions across Syntheses + Pinned + Canonical cards into /tensions."""
+    from im import llm, tensions
+
+    cfg = config.load()
+    s = cfg.synthesize
+    client = llm.client_for(s.model, cfg.egress.zdr)
+    with db.connect(db.pipeline_dsn()) as conn:
+        _print(tensions.stage(conn, client, cfg.extract.monthly_cap_usd, s, force=args.force, top=args.top))
 
 
 def _lenses(conn, cfg) -> dict:
@@ -1275,6 +1299,11 @@ def main(argv=None) -> None:
     an.add_argument("--force", action="store_true", help="run even if fewer than 10 new cards arrived since last run")
     an.add_argument("--top", type=int, default=8, help="max analogies to propose (default: 8)")
     an.set_defaults(func=cmd_analogies)
+    tn = sub.add_parser("tensions", help="propose cross-topic tensions across Syntheses, Pinned and Canonical "
+                        "cards for /tensions")
+    tn.add_argument("--force", action="store_true", help="run even if fewer than 10 new cards arrived since last run")
+    tn.add_argument("--top", type=int, default=8, help="max tensions to propose (default: 8)")
+    tn.set_defaults(func=cmd_tensions)
     mg = sub.add_parser("merge", help="merge cluster OTHER into KEEP: its captures, observations and connections move "
                         "to KEEP, whose title and statement stay; OTHER is no card or matcher candidate from then on")
     mg.add_argument("keep", help="the cluster to keep (its id)")

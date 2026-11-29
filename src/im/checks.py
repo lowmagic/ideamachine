@@ -40,6 +40,12 @@ FROM im.connection_verdicts_replaced v JOIN im.source_tombstones t ON t.segment_
 UNION ALL
 SELECT p.lens_id, t.segment_id
 FROM im.lens_pins p JOIN im.source_tombstones t ON t.segment_id = ANY(p.segment_ids)
+UNION ALL
+SELECT a.analogy_id, t.segment_id
+FROM im.analogies a JOIN im.source_tombstones t ON t.segment_id = ANY(a.segment_ids)
+UNION ALL
+SELECT x.tension_id, t.segment_id
+FROM im.tensions x JOIN im.source_tombstones t ON t.segment_id = ANY(x.segment_ids)
 """
 
 # Every edge cites what exists (migration 035): no observation that's gone, and nothing missing when an end has one.

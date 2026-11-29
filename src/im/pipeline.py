@@ -64,6 +64,8 @@ def _purge_tombstoned(conn) -> set[str]:
                       SELECT 1 FROM im.source_tombstones t WHERE t.segment_id = ANY(p.segment_ids))""")
     conn.execute("""DELETE FROM im.analogies a WHERE EXISTS (
                       SELECT 1 FROM im.source_tombstones t WHERE t.segment_id = ANY(a.segment_ids))""")
+    conn.execute("""DELETE FROM im.tensions x WHERE EXISTS (
+                      SELECT 1 FROM im.source_tombstones t WHERE t.segment_id = ANY(x.segment_ids))""")
     # An attention item is my request, not derived from what was said: one whose own "note to self" is forgotten goes,
     # and every other loses only the forgotten lines it marked (migration 066).
     conn.execute("""DELETE FROM im.attention_items a WHERE EXISTS (

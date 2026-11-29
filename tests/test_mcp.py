@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 import psycopg
 import pytest
 
-from im import mcp, web
+from im import mcp, sensitivity, web
 
 from helpers import HashEmbedder, table
 from test_review import as_web_role
@@ -249,6 +249,36 @@ def test_open_lens_shows_a_lens_by_any_part_of_its_name_with_why_each_idea_is_in
     web.set_demo(admin, True)
     shown = app("open_lens", lens=made)["structuredContent"]
     assert "The coffee order is the real meeting." not in [i["title"] for i in shown["ideas"]]
+
+
+def test_mcp_filters_and_redacts_without_blocking_writes(app, seeded_lattice, admin):
+    from im import jev, lens
+
+    pipe = seeded_lattice
+    coffee = idea_of(pipe, "coffee")
+    rude = app("add_idea", title="Shit happens", statement="Damn builds fail.")["structuredContent"]["idea_id"]
+
+    # Tag coffee as violence via fake Jev.
+    def post(body):
+        hit = "coffee" in json.dumps(body["state"]).lower()
+        answers = {q: {"type": "noul", "noul": 0.9 if hit and q == "violence" else 0.1} for q in body["questions"]}
+        return {"model": "jev-1.14.0", "answers": answers, "usage": {"input_tokens": 100}}
+
+    sensitivity.tag_stage(pipe, jev.Jev(post=post))
+    as_app_conn(admin, lambda c: sensitivity.set_filter(c, "mcp", ["violence"], True, hide_manual=True, source="mcp"))
+
+    assert app("get_idea", idea_id=coffee)["isError"]
+    assert coffee not in json.dumps(app("search_ideas", query="coffee"))
+    rude_hit = app("search_ideas", query="happens")["structuredContent"]["ideas"][0]
+    assert rude_hit["title"] == "████ happens"
+    # Outside demo mode, writes stay available even with an MCP filter active.
+    assert not app("star_idea", idea_id=rude).get("isError")
+
+    # Sensitive lens hidden under mcp filter fails without leaking the lens name.
+    secret = as_app_conn(admin, lambda c: lens.add(c, "Secret private lens", kind="all", filters={"said_by_me": True}))
+    as_app_conn(admin, lambda c: sensitivity.mark(c, "theme", secret, True, source="mcp"))
+    res = app("open_lens", lens="Secret")
+    assert res["isError"] and "Secret private lens" not in json.dumps(res)
 
 
 def as_app_conn(admin, fn):

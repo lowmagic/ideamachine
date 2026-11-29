@@ -14,18 +14,20 @@ shapes Lattice had for nothing scored: `get_idea` has no `ranking`, `draft_mater
 `best_ideas` lists the ideas I kept as canonical, most recently said first, or says there are none.
 
 Demo mode is the app's one setting (pub.app_settings, `im demo`): while it's on, only the nine read tools Lattice's
-demo served exist, and `open_lens`; what the web view's demo mode hides (pub.demo_hidden_ideas, and themes
-pub.sensitivity marks sensitive) is withheld from every answer, and swearing is blacked out.
+demo served exist, and `open_lens`; what the web view's demo mode hides (per `pub.sensitivity_settings` for scope
+`demo`, defaulting to every sensitive tag except profanity plus owner marks) is withheld from every answer, and
+swearing is blacked out in place. Outside demo mode, `scope = 'mcp'` sensitivity filters still apply when configured.
 """
 
 import json
-import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import version
 from uuid import UUID
 
 import psycopg
+
+from im import sensitivity
 
 PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"]   # newest first; the first is offered when the client's isn't
 SERVER = {"name": "ideamachine", "title": "Idea Machine", "version": version("ideamachine")}
@@ -651,38 +653,88 @@ thoughts captured from the owner's recorded conversations, grouped and connected
 withheld and swearing is blacked out; don't speculate about or mention what might be missing. Speak to the owner as
 "you". In quotes, "me" is the owner; S1, S2... are other people. Search or open a theme before asking for ids. To
 draft something, call draft_material, then ask what to make before writing."""
-SWEARING = re.compile(r"\b(" + "|".join([
-    r"fuck\w*", r"motherfuck\w*", r"shit\w*", r"bullshit\w*", r"bitch\w*", r"cunts?", r"cocks?", r"cocksuck\w*",
-    r"dick(head)?s?", r"puss(y|ies)", r"ass(hole)?s?", r"arse(hole)?s?", r"bastards?", r"piss\w*", r"sluts?",
-    r"whores?", r"damn\w*", r"goddamn\w*", r"twats?", r"wank\w*", r"douche\w*", r"fag(got)?s?", r"n[i1]gg\w*",
-    r"retards?", r"spics?", r"chinks?", r"kikes?"]) + r")\b", re.IGNORECASE)   # Lattice's list
+SWEARING = sensitivity.SWEARING
+
+
+def _visible_theme(conn, theme: str, hidden: set[str]) -> tuple[str, str]:
+    """Resolve `theme` among non-hidden pub.themes as (theme_id, name), without leaking hidden names."""
+    ref = str(theme).strip()
+    hide_ids = list(hidden)
+    row = conn.execute("""SELECT theme_id::text, name FROM pub.themes
+                          WHERE NOT (theme_id = ANY(%(h)s::uuid[]))
+                            AND (theme_id::text = %(t)s OR lower(name) = lower(%(t)s))
+                          ORDER BY theme_id::text = %(t)s DESC LIMIT 1""",
+                       {"h": hide_ids, "t": ref}).fetchone()
+    if row is None:
+        rows = conn.execute("""SELECT theme_id::text, name FROM pub.themes
+                               WHERE NOT (theme_id = ANY(%(h)s::uuid[])) AND name ILIKE %(like)s
+                               ORDER BY name""",
+                            {"h": hide_ids, "like": f"%{ref}%"}).fetchall()
+        if len(rows) > 1:
+            raise ToolError(f"{theme!r} matches several themes: {', '.join(r[1] for r in rows)}; use the full name")
+        row = rows[0] if rows else None
+    if row is None:
+        raise ToolError(f"no theme matches {theme!r}; list_themes shows them all")
+    return row[0], row[1]
+
+
+def _visible_lens(conn, ref: str, hidden: set[str], demo: bool) -> str:
+    """Resolve `ref` among non-hidden lenses, returning lens_id without leaking hidden names."""
+    from im import lens as lenses
+
+    ref_s = str(ref).strip()
+    visible = [x for x in lenses.stored(conn, demo) if x["id"] not in hidden]
+    for test in (lambda x: x["id"] == ref_s, lambda x: x["name"].lower() == ref_s.lower()):
+        hit = [x for x in visible if test(x)]
+        if hit:
+            return hit[0]["id"]
+    hit = [x for x in visible if ref_s and ref_s.lower() in x["name"].lower()]
+    if len(hit) == 1:
+        return hit[0]["id"]
+    there = ", ".join(x["name"] for x in visible) or "none yet"
+    raise ToolError(f"{ref_s!r} matches {'several lenses' if hit else 'no lens'}; the lenses: {there}")
 
 
 class _Withheld:
-    """What demo mode keeps back, worked out once per call: what the web view's demo mode hides."""
+    """What demo mode or an active `mcp` sensitivity filter keeps back or redacts, worked out once per call."""
 
-    def __init__(self, conn):
-        self.ideas = {str(i) for (i,) in conn.execute("SELECT idea_id FROM pub.demo_hidden_ideas")}
-        self.themes = {str(i) for (i,) in conn.execute(
-            "SELECT id FROM pub.sensitivity WHERE kind = 'theme' AND sensitive")}
-        self.theme_names = {n for i, n in conn.execute("SELECT theme_id::text, name FROM pub.themes")
-                            if i in self.themes}
-        self.titles = {t for i, t in conn.execute("SELECT idea_id::text, title FROM pub.ideas") if i in self.ideas}
+    def __init__(self, conn, policy: sensitivity.Policy, demo: bool = False):
+        self.ideas, self.themes = sensitivity.hidden_ids(conn, policy)
+        self.redact = policy.redact_profanity
+        self.demo = demo
+        self.theme_names = ({n for (n,) in conn.execute(
+            "SELECT name FROM pub.themes WHERE theme_id = ANY(%s::uuid[])", (list(self.themes),))}
+            if self.themes else set())
+        self.titles = ({t for (t,) in conn.execute(
+            "SELECT title FROM pub.ideas WHERE idea_id = ANY(%s::uuid[])", (list(self.ideas),))}
+            if self.ideas else set())
         self.ids = self.ideas | self.themes
 
-    def check(self, conn, name: str, args: dict) -> None:
-        """Asking for a withheld idea or theme gets the answer a missing one would."""
+    def check(self, conn, name: str, args: dict) -> dict:
+        """Asking for a withheld idea or theme gets the answer a missing one would; returns sanitized call args."""
+        resolved = dict(args)
         if args.get("idea_id") is not None and str(args["idea_id"]) in self.ideas:
             raise ToolError("no such idea (it may have been forgotten)")
-        if name in ("open_theme", "draft_material", "best_ideas") and args.get("theme") is not None:
-            if _theme(conn, args["theme"])[0] in self.themes:
-                raise ToolError(f"no theme matches {args['theme']!r}; list_themes shows them all")
+        if args.get("other_idea_id") is not None and str(args["other_idea_id"]) in self.ideas:
+            raise ToolError("no such idea (it may have been forgotten)")
         if any(str(i) in self.ideas for i in args.get("idea_ids") or []):
             raise ToolError("no such idea (it may have been forgotten)")
+        if any(str(i) in self.ideas for i in args.get("link_to") or []):
+            raise ToolError("no such idea (it may have been forgotten)")
+        if self.themes:
+            if name in ("open_theme", "draft_material", "best_ideas", "rename_theme",
+                        "merge_themes", "split_theme", "file_idea") and args.get("theme") is not None:
+                tid, tname = _visible_theme(conn, args["theme"], self.themes)
+                resolved["theme"] = tname if name == "best_ideas" else tid
+            if name == "merge_themes" and args.get("into") is not None:
+                resolved["into"], _ = _visible_theme(conn, args["into"], self.themes)
+            if name == "open_lens" and args.get("lens") is not None:
+                resolved["lens"] = _visible_lens(conn, args["lens"], self.themes, self.demo)
+        return resolved
 
     def clean(self, x):
         if isinstance(x, dict):
-            return {k: self.clean(v) for k, v in x.items() if k != "proposals_waiting"}
+            return {k: self.clean(v) for k, v in x.items() if not (self.demo and k == "proposals_waiting")}
         if isinstance(x, list):
             out = []
             for el in x:
@@ -693,14 +745,15 @@ class _Withheld:
                     continue
                 out.append(self.clean(el))
             return out
-        if isinstance(x, str):
-            return SWEARING.sub(lambda m: "\u2588" * len(m.group()), x)
+        if isinstance(x, str) and self.redact:
+            return sensitivity.redact_vulgarity(x)
         return x
 
 
 def _demo_digest(result: dict, held: _Withheld) -> dict:
-    return {**result, "summary": "", "points": [p for p in result["points"]
-                                                if not any(i["id"] in held.ideas for i in p["ideas"])]}
+    points = [p for p in result["points"] if not any(i["id"] in held.ideas for i in p["ideas"])]
+    summary = "" if (held.demo or len(points) < len(result["points"])) else result["summary"]
+    return {**result, "summary": summary, "points": points}
 
 
 # --- JSON-RPC ------------------------------------------------------------------------------------------------
@@ -721,16 +774,18 @@ def call(conn, name: str, args: dict, writes: bool = True, demo: bool = False) -
         missing = [k for k in req if k not in args]
         if missing:
             raise ToolError(f"missing {', '.join(missing)}")
-        held = _Withheld(conn) if demo else None
+        policy = sensitivity.effective_policy(conn, "mcp", demo=demo)
+        held = _Withheld(conn, policy, demo=demo) if (demo or policy.active) else None
+        call_args = args
         if held:
-            held.check(conn, name, args)
+            call_args = held.check(conn, name, args)
             if name == "draft_material" and args.get("point") is not None:   # a withheld point isn't there
                 d = _demo_digest(weekly_digest(conn, args.get("digest_week")), held)
                 if not any(p["point"] == args["point"] for p in d["points"]):
                     raise ToolError("that digest has no such point")
-        result = fn(conn, **{k: v for k, v in args.items() if k in props})
+        result = fn(conn, **{k: v for k, v in call_args.items() if k in props})
         if held:
-            if name == "weekly_digest":
+            if name == "weekly_digest" and (held.demo or held.ideas):
                 result = _demo_digest(result, held)
             result = held.clean(result)
     except (ToolError, ValueError, TypeError) as e:
