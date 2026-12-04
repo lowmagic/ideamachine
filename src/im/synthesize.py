@@ -16,6 +16,8 @@ from im import citations, egress, lattice, llm, reread, synth_trial
 from im.config import SynthesizeConfig
 
 STAGE_PREFIX = "synth-1"
+MIN_NEW_CARDS = 3      # a shifted neighborhood needs at least this many uncovered cards to synthesize again
+MAX_OVERLAP = 0.5      # ...and less than half of its cards already covered by a previously read neighborhood
 
 
 def method_version(cfg: SynthesizeConfig) -> str:
@@ -26,12 +28,25 @@ def _neighborhood_key(member_ids: list[str]) -> str:
     return hashlib.sha256(",".join(sorted(member_ids)).encode()).hexdigest()[:16]
 
 
+def _is_covered(members: set[str], prior_sets: list[set[str]]) -> bool:
+    """True when `members` overlaps a previously read neighborhood too heavily to warrant another synthesis."""
+    if not members:
+        return True
+    for prior in prior_sets:
+        if not prior:
+            continue
+        if len(members - prior) < MIN_NEW_CARDS or len(members & prior) / len(members) >= MAX_OVERLAP:
+            return True
+    return False
+
+
 def _pending(conn, method: str) -> tuple[list[dict], list[tuple[dict, str, int]]]:
     """Qualifying neighborhoods split by the re-read gate: (todo, held).
 
-    A neighborhood already processed under `method` with the same `input_hash` is skipped. One processed under another
-    method with the same `input_hash` is held (as `(entry, old_method, old_egress_id)`). New neighborhoods and those
-    whose membership or formatted text changed go to `todo`."""
+    A neighborhood already read under `method` is skipped (even if a member's quote or edge changed, so we don't
+    orphan duplicate syntheses). One processed under another method with the same `input_hash` is held (as
+    `(entry, old_method, old_egress_id)`). A shifted neighborhood with a new key is skipped if it heavily overlaps
+    any previously read neighborhood (`_is_covered`)."""
     nbs = synth_trial._qualifying_neighborhoods(conn)
     if not nbs:
         return [], []
@@ -52,15 +67,20 @@ def _pending(conn, method: str) -> tuple[list[dict], list[tuple[dict, str, int]]
             """SELECT neighborhood_key, method, input_hash, egress_id
                FROM im.syntheses WHERE neighborhood_key = ANY(%s) ORDER BY created_at DESC""", (keys,)):
         existing.setdefault(k, []).append((m, ih, eid))
+    prior_sets = [
+        {str(x) for x in m_ids}
+        for (m_ids,) in conn.execute("SELECT member_ids FROM im.syntheses")
+        if m_ids
+    ]
     todo, held = [], []
     for e in entries:
         prev = existing.get(e["key"], [])
-        if any(m == method and ih == e["input_hash"] for m, ih, _ in prev):
+        if any(m == method for m, _, _ in prev):
             continue
         same_input = [(m, eid) for m, ih, eid in prev if ih == e["input_hash"]]
         if same_input:
             held.append((e, same_input[0][0], same_input[0][1]))
-        else:
+        elif not _is_covered(set(e["members"]), prior_sets):
             todo.append(e)
     return todo, held
 

@@ -150,10 +150,11 @@ def neighbours(ids: list, M: np.ndarray) -> dict[tuple, float]:
 
 
 def nominate(conn) -> dict[tuple, float]:
-    """The pairs of cards worth asking about, by their embeddings in the current model (pub.embedding_model)."""
+    """The pairs of non-synthesis cards worth asking about, by their embeddings in pub.embedding_model()."""
     rows = conn.execute(
         """SELECT e.idea_id, e.embedding::text FROM im.idea_embeddings e
-           WHERE e.model_version = pub.embedding_model() AND e.idea_id IN (SELECT idea_id FROM pub.cards)
+           WHERE e.model_version = pub.embedding_model()
+             AND e.idea_id IN (SELECT idea_id FROM pub.cards WHERE origin <> 'synthesis')
            ORDER BY e.idea_id""").fetchall()
     if not rows:
         return {}
@@ -169,7 +170,7 @@ def _due(conn, nominated: dict, m: str, sides) -> tuple[list[tuple], list[tuple]
     mine = set(conn.execute("SELECT a, b FROM im.my_link_events").fetchall())
     kept = {(a, b): rest for a, b, *rest in conn.execute(
         "SELECT a, b, input_hash, method, egress_id, verdict FROM im.connection_verdicts")}
-    cards = {i for (i,) in conn.execute("SELECT idea_id FROM pub.cards")}
+    cards = {i for (i,) in conn.execute("SELECT idea_id FROM pub.cards WHERE origin <> 'synthesis'")}
     pairs = nominated | {p: 0.0 for p, old in kept.items()
                          if old[3] in CONNECTED and p not in nominated and p[0] in cards and p[1] in cards}
     due, held, counts = [], [], {"skipped": 0, "already_judged": 0}

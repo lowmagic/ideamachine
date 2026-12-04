@@ -2,7 +2,7 @@
 
 import json
 
-from im import checks, cli, config, llm, observations, pipeline, synthesize, web
+from im import checks, cli, config, connect, llm, observations, pipeline, synthesize, web
 
 from helpers import HashEmbedder
 from test_synth_trial import _seed_neighborhood
@@ -94,3 +94,56 @@ def test_synthesize_declined_neighborhood_is_recorded_and_skipped(pipe, cfg, str
 
     s2 = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg)
     assert s2["pending"] == 0 and len(calls) == 1
+
+
+def test_is_covered_blocks_shifting_neighborhoods_and_allows_fresh_ones():
+    prior = [{"a", "b", "c", "d"}]
+    # 1 or 2 new cards joining, or 1 card leaving, stays covered.
+    assert synthesize._is_covered({"a", "b", "c", "d", "e"}, prior)
+    assert synthesize._is_covered({"a", "b", "c", "d", "e", "f"}, prior)
+    assert synthesize._is_covered({"a", "b", "c"}, prior)
+    # Even 3 new cards joining a 4-card neighborhood still has 4/7 >= 50% overlap -> covered.
+    assert synthesize._is_covered({"a", "b", "c", "d", "e", "f", "g"}, prior)
+    # A genuinely fresh neighborhood with 0 or 1 shared boundary card (>= 3 new, < 50% overlap) is not covered.
+    assert not synthesize._is_covered({"x", "y", "z"}, prior)
+    assert not synthesize._is_covered({"a", "x", "y", "z"}, prior)
+    # Merging two previously read neighborhoods stays covered (>= 50% overlap with one of them).
+    assert synthesize._is_covered({"a", "b", "c", "d", "x", "y", "z"}, [{"a", "b", "c", "d"}, {"x", "y", "z"}])
+
+
+def test_synthesize_skips_overlapping_or_tweaked_neighborhoods_and_connect_skips_syntheses(pipe, cfg, stream):
+    idea_ids = _seed_neighborhood(pipe, cfg, stream)
+    observations.assign_stage(pipe)
+
+    ans = {"synthesizable": True, "title": "Own the build and data stack",
+           "statement": "Pinning build inputs and running my own database keeps the stack predictable.",
+           "source_ids": [1, 2], "reason": "Two cards express the same control principle."}
+    client, calls = _fake_client(ans)
+    scfg = config.SynthesizeConfig()
+
+    s1 = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg, embedder=HashEmbedder())
+    assert s1["synthesized"] == 1 and len(calls) == 1
+    synth_id = pipe.execute("SELECT idea_id FROM pub.cards WHERE origin = 'synthesis'").fetchone()[0]
+
+    # connect.nominate excludes synthesis cards even though they are embedded.
+    nominated = connect.nominate(pipe)
+    assert all(synth_id not in pair for pair in nominated)
+
+    # Editing a member's text changes input_hash for the same neighborhood_key -> must not re-synthesize or duplicate.
+    pipe.execute(
+        "INSERT INTO pub.feedback_events (kind, idea_id, payload) VALUES ('idea_correct', %s, %s)",
+        (idea_ids[0], json.dumps({"title": "Own the lockfile", "statement": "Pinning lockfiles prevents drift."})))
+    s2 = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg)
+    assert s2["pending"] == 0 and s2["synthesized"] == 0 and len(calls) == 1
+
+    # Adding a 4th connected card shifts neighborhood_key (3/4 overlap, only 1 new card) -> must not duplicate.
+    extra = pipe.execute(
+        """INSERT INTO im.ideas (title, statement, origin, segment_ids)
+           SELECT 'Extra related card', 'One more thought in the same cluster.', 'mine', segment_ids
+           FROM im.ideas WHERE idea_id = %s RETURNING idea_id""", (idea_ids[0],)).fetchone()[0]
+    for existing in idea_ids:
+        a, b = sorted((extra, existing))
+        pipe.execute("INSERT INTO im.connections (a, b, method) VALUES (%s, %s, 'test')", (a, b))
+    s3 = synthesize.stage(pipe, client, cfg.extract.monthly_cap_usd, scfg.max_per_run, scfg)
+    assert s3["pending"] == 0 and s3["synthesized"] == 0 and len(calls) == 1
+    assert pipe.execute("SELECT count(*) FROM pub.cards WHERE origin = 'synthesis'").fetchone()[0] == 1
