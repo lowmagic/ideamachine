@@ -1,4 +1,5 @@
 # Dev/test Postgres for Idea Machine. Local only: never point tests at the NAS.
+name: ideamachine-dev
 services:
   db:
     image: docker.io/pgvector/pgvector:pg16
