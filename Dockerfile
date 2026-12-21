@@ -1,9 +1,9 @@
-# Idea Machine's pipeline image (install/nas.sh). CPU only: extraction is Claude, embeddings are a small local model.
-FROM python:3.13-slim
+# Idea Machine's pipeline image. CPU only: extraction is Claude, embeddings are a small local model.
+FROM python:3.13-slim-trixie
 
 # tzdata: payloads carry local times, and the container must render them exactly as before a move (im pending).
 RUN apt-get update && apt-get install -y --no-install-recommends tzdata && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir uv==0.12.2
+COPY --from=ghcr.io/astral-sh/uv:0.13.8@sha256:5cc1805e2426484abca4ad46ea783bab281fdb225fd82d8ce6d66a81254bac85 /uv /uvx /bin/
 
 # Install from a throwaway copy: the host clone's files may be root-only, which the runtime user can't read.
 # Dependencies first, from the lock alone, so a code change reuses them and the model below: only a new uv.lock
